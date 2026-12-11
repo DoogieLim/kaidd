@@ -26,7 +26,7 @@ from . import analyze as A
 from . import cell_lines as CL
 from .client import KaiddClient, LiveTransport, MockTransport
 from .digest import build_digest
-from .interpret import get_adapter, interpret
+from .interpret import HANDOFF_SENTINEL, assemble_report, get_adapter, interpret
 from .prepare import prepare_molecules, read_input_csv, write_outputs
 from .schema import get_model
 from .synthetic import DEFAULT_DRUGS, DRUGS
@@ -145,10 +145,36 @@ def cmd_interpret(args) -> int:
     digest = Path(args.digest).read_text(encoding="utf-8")
     adapter = get_adapter(args.provider, args.model)
     out_text = interpret(digest, adapter)
+
+    if out_text.startswith(HANDOFF_SENTINEL):
+        # session provider: the operating LLM is the interpreter. Write the
+        # request; it supplies the interpretation, then `kaidd report` merges.
+        request = out_text[len(HANDOFF_SENTINEL):].lstrip("\n")
+        path = Path(args.out or "data/interpretation_request.md")
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(request, encoding="utf-8")
+        print(f"[session] interpretation request written -> {path}")
+        print("Next: the operating LLM writes the interpretation to a file, then:")
+        print(f"  kaidd report --digest {args.digest} --interpretation <file>")
+        return 0
+
     if args.out:
         Path(args.out).write_text(out_text, encoding="utf-8")
         print(f"wrote interpretation -> {args.out}")
     print(out_text)
+    return 0
+
+
+def cmd_report(args) -> int:
+    digest = Path(args.digest).read_text(encoding="utf-8")
+    interpretation = Path(args.interpretation).read_text(encoding="utf-8")
+    report = assemble_report(
+        digest, interpretation,
+        synthetic=args.synthetic, interpreter=args.interpreter, model=args.model or "",
+    )
+    Path(args.out).parent.mkdir(parents=True, exist_ok=True)
+    Path(args.out).write_text(report, encoding="utf-8")
+    print(f"wrote report -> {args.out}")
     return 0
 
 
@@ -233,16 +259,25 @@ def build_parser() -> argparse.ArgumentParser:
 
     sp = sub.add_parser("interpret", help="LLM interpretation of a digest")
     sp.add_argument("--digest", required=True)
-    sp.add_argument("--provider", default="offline",
-                    choices=["offline", "anthropic", "gemini"])
+    sp.add_argument("--provider", default="session",
+                    choices=["session", "offline", "anthropic", "gemini"])
     sp.add_argument("--model", default=None)
     sp.add_argument("--out")
     sp.set_defaults(func=cmd_interpret)
 
+    sp = sub.add_parser("report", help="assemble digest + interpretation into a report")
+    sp.add_argument("--digest", required=True)
+    sp.add_argument("--interpretation", required=True)
+    sp.add_argument("--out", default="data/report.md")
+    sp.add_argument("--synthetic", action="store_true")
+    sp.add_argument("--interpreter", default="Claude Code session (no external API)")
+    sp.add_argument("--model", default=None)
+    sp.set_defaults(func=cmd_report)
+
     sp = sub.add_parser("demo", help="run the whole pipeline offline (6 drugs)")
     sp.add_argument("--out", default="data/demo")
     sp.add_argument("--provider", default="offline",
-                    choices=["offline", "anthropic", "gemini"])
+                    choices=["session", "offline", "anthropic", "gemini"])
     sp.add_argument("--model", default=None)
     sp.add_argument("--cohorts", nargs="*", default=DEFAULT_COHORTS)
     sp.set_defaults(func=cmd_demo)

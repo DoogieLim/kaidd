@@ -86,6 +86,27 @@ python -m kaidd.cli analyze --aikpro data/aikpro_result.csv \
 python -m kaidd.cli interpret --digest data/digest.md --provider offline
 ```
 
+### Step 5 without an API key: the session LLM is the interpreter
+
+The interpretation step does not require an external API. With
+`--provider session`, the LLM operating this tool (e.g. a Claude Code session)
+*is* the interpreter — no key, no network. The flow is a handoff:
+
+```bash
+# 1. emit the interpretation request (system prompt + digest)
+python -m kaidd.cli interpret --provider session --digest data/demo/digest.md \
+    --out data/demo/interpretation_request.md
+# 2. the operating LLM reads that request and writes its interpretation to a file
+# 3. assemble the final report (interpretation + evidence digest)
+python -m kaidd.cli report --digest data/demo/digest.md \
+    --interpretation data/demo/interpretation.md \
+    --out data/demo/report.md --synthetic
+```
+
+`interpret.py` keeps four adapters — `session` (keyless, interactive),
+`offline` (keyless stub), `anthropic` and `gemini` (external API, key from env)
+— so the same pipeline runs interactively, unattended, or fully offline.
+
 Submit and fetch are **separate** on purpose: results take 6–12 h and reception
 numbers expire after 7 days, so every submission is logged to `jobs.jsonl`
 immediately (timestamp, model, compound ids, reception number).

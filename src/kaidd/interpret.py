@@ -3,8 +3,9 @@
 The LLM reads ONLY the compact digest from ``digest.py`` — never raw rows — and
 is told, in the system prompt, not to compute new numbers. Backends are
 abstracted behind a small adapter so Anthropic and Google Gemini are
-interchangeable; a third, offline adapter lets the whole pipeline run with no
-network and no API key (used for the demo and tests).
+interchangeable. Two more adapters need no API key: ``session`` (the LLM
+operating this tool is the interpreter, via a handoff request) and ``offline``
+(a stub). So the pipeline runs interactively, unattended, or fully offline.
 
 API keys are read ONLY from the environment. Nothing is hard-coded, and keys
 are never logged.
@@ -14,9 +15,14 @@ from __future__ import annotations
 
 import logging
 import os
+from datetime import datetime, timezone
 from typing import Protocol
 
 logger = logging.getLogger(__name__)
+
+#: Marker that prefixes a SessionAdapter handoff payload, so the CLI (and the
+#: operating LLM) can tell a handoff request from a finished interpretation.
+HANDOFF_SENTINEL = "<<INTERPRETATION_HANDOFF>>"
 
 SYSTEM_PROMPT = """\
 You are a cautious computational-chemistry assistant interpreting predictions \
@@ -49,6 +55,46 @@ class LLMAdapter(Protocol):
     model: str
 
     def complete(self, system: str, user: str) -> str: ...
+
+
+def build_interpretation_request(digest_md: str, system: str = SYSTEM_PROMPT) -> str:
+    """The full prompt handed to the LLM operating this session.
+
+    Used when no external API is called: the session's own LLM plays the
+    interpreter. This bundles the exact system instructions and the digest so
+    the interpretation is produced under the same rules an API backend would
+    receive.
+    """
+    return (
+        "# Interpretation request — the operating LLM is the interpreter "
+        "(no external API, no key)\n\n"
+        "Follow the system instructions below exactly and reply ONLY with the "
+        "four required markdown sections. Do not compute new numbers; interpret "
+        "only the digest's values.\n\n"
+        "## System instructions\n\n"
+        f"{system}\n\n"
+        "## Digest to interpret\n\n"
+        f"{digest_md}"
+    )
+
+
+class SessionAdapter:
+    """Interactive adapter: the LLM running this session IS the interpreter.
+
+    Calls NO external API and needs NO key. It does not fabricate text on its
+    own — ``complete`` returns a handoff request (system prompt + digest,
+    prefixed with ``HANDOFF_SENTINEL``). The operating LLM reads that request,
+    writes the interpretation, and ``assemble_report`` merges it with the
+    digest. This is the keyless path for interactive use.
+    """
+
+    provider = "session"
+
+    def __init__(self, model: str = "claude-code-session"):
+        self.model = model
+
+    def complete(self, system: str, user: str) -> str:
+        return HANDOFF_SENTINEL + "\n" + build_interpretation_request(user, system)
 
 
 class OfflineAdapter:
@@ -154,17 +200,59 @@ class GeminiAdapter:
 
 
 _ADAPTERS = {
+    "session": SessionAdapter,
     "offline": OfflineAdapter,
     "anthropic": AnthropicAdapter,
     "gemini": GeminiAdapter,
 }
 
 
-def get_adapter(provider: str = "offline", model: str | None = None) -> LLMAdapter:
+def get_adapter(provider: str = "session", model: str | None = None) -> LLMAdapter:
     p = provider.strip().lower()
     if p not in _ADAPTERS:
         raise ValueError(f"unknown provider {provider!r}; choose from {sorted(_ADAPTERS)}")
-    return _ADAPTERS[p](model) if p != "offline" else OfflineAdapter(model or "none")
+    if p in ("offline", "session"):
+        return _ADAPTERS[p](model) if model else _ADAPTERS[p]()
+    return _ADAPTERS[p](model)
+
+
+def assemble_report(
+    digest_md: str,
+    interpretation_md: str,
+    *,
+    synthetic: bool,
+    interpreter: str,
+    model: str = "",
+) -> str:
+    """Merge a digest and its interpretation into one final report document.
+
+    The header records provenance: whether the data is synthetic, who/what
+    produced the interpretation, and when. The interpretation comes first (the
+    answer), the digest second (the evidence it rests on).
+    """
+    ts = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+    lines = [
+        "# KAIDD MiLearn — analysis report",
+        "",
+        f"- Generated: {ts}",
+        f"- Interpreter: {interpreter}" + (f" ({model})" if model else ""),
+        f"- Data: {'SYNTHETIC (not real KAIDD predictions)' if synthetic else 'KAIDD predictions'}",
+        "- Numbers computed deterministically in code; interpretation is a reading of those numbers only.",
+        "",
+        "---",
+        "",
+        "## Interpretation",
+        "",
+        interpretation_md.strip(),
+        "",
+        "---",
+        "",
+        "## Evidence — computed digest",
+        "",
+        digest_md.strip(),
+        "",
+    ]
+    return "\n".join(lines)
 
 
 def interpret(digest_md: str, adapter: LLMAdapter | None = None) -> str:
