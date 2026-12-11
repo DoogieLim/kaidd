@@ -46,6 +46,10 @@ unnoticed.** Observed compression on the 6-drug, 5-model demo: 7,422 rows /
 
 ## Live backend status
 
+> 📄 KAIDD 11개 플랫폼 전체의 가동 현황·접수번호·입력 형식·재현 방법은
+> [`docs/kaidd-platform-investigation.md`](docs/kaidd-platform-investigation.md)에
+> 정리돼 있다 (다른 세션이 이어갈 수 있는 커밋된 조사 기록).
+
 **2026-12-08 (plain HTTP):** `POST .../miLearn/data.ajax` → HTTP 500, body `{}`;
 a bare-fetch of the platform path → 404. Looked down.
 
