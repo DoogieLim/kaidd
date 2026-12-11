@@ -54,9 +54,17 @@ was **confirmed** (no molecule was ever submitted — this was all read-only):
   `status ∈ { "Completed", "ing", "Failed" }`
 - reception number valid **7 days**; results take **6–12 h**
 
-> **UI up ≠ backend confirmed.** The form rendering does not prove the inference
-> backend processes a job (that needs a real submission + a 6–12 h wait, which
-> requires explicit human approval each time). So the pipeline stays mock-first.
+**2026-12-11 (one human-approved live submission):** a single molecule was
+submitted to `aicad` (`POST data.ajax`, the exact confirmed FormData, including
+the empty `uniqueKey`/`menuPath` hidden fields) → **HTTP 500, body `{}`** — the
+same server-side exception as 2026-12-08. So although the UI renders, the
+**inference backend is still down**: no reception number is issued and no job
+can be processed. Two attempts, 6 s apart; stopped there (a 500 is a server
+fault, not something to hammer).
+
+> **UI up ≠ backend working.** The form rendering did not mean the backend
+> processes a job — and the live test above confirms it does not. The pipeline
+> stays mock-first until the server recovers.
 
 **This pipeline is mock-first.** Everything runs on offline fixtures by default.
 The live transport exists but is **guarded**: it refuses to run without explicit
@@ -229,10 +237,10 @@ python fixtures/make_synthetic.py
   **result column names** for aigpro/aip450 are still provisional (no real
   result file has been downloaded), so their `column_map` and value columns may
   need adjusting once a real job completes.
-- **Backend processing is still unverified.** The platform UI is up (2026-12-11)
-  but no molecule has been submitted, so the pipeline is not yet validated
-  end-to-end against the real service. Doing so needs a human-approved
-  submission and a 6–12 h wait.
+- **The backend is down (verified).** The platform UI is up (2026-12-11), but a
+  human-approved live submission that day returned HTTP 500 — the inference
+  endpoint still throws a server-side exception, so the pipeline cannot be
+  validated end-to-end against the real service until it recovers.
 - **Predictions, not measurements.** pKd is predicted binding; pGI50 is
   predicted cell-line sensitivity — not human efficacy.
 - **Applicability domain.** Conclusions are bounded by which kinases/cell lines
