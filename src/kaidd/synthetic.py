@@ -36,6 +36,19 @@ from .families import DEFAULT_KINASE_PANEL
 SYNTHETIC_MARKER = "SYNTHETIC_NOT_KAIDD"
 
 
+#: A small, representative GPCR drug-target panel for AiGPro (synthetic).
+DEFAULT_GPCR_PANEL: tuple[str, ...] = (
+    "ADRB1", "ADRB2", "ADRA1A", "ADRA2A", "DRD2", "DRD3", "HTR1A", "HTR2A",
+    "HRH1", "CHRM1", "CHRM3", "OPRM1", "OPRK1", "CNR1", "CNR2", "ADORA2A",
+    "AGTR1", "CCR5", "CXCR4", "HTR2C",
+)
+
+#: The standard CYP450 DDI isoform panel for AiP450 (synthetic).
+DEFAULT_CYP_PANEL: tuple[str, ...] = (
+    "CYP1A2", "CYP2B6", "CYP2C8", "CYP2C9", "CYP2C19", "CYP2D6", "CYP3A4",
+)
+
+
 @dataclass(frozen=True)
 class DrugProfile:
     name: str
@@ -48,6 +61,12 @@ class DrugProfile:
     # AiCAD: additive pGI50 boost for a tissue
     tissue_boost: dict[str, float] = field(default_factory=dict)
     cell_baseline: float = 4.8
+    # AiGPro: explicit GPCR antagonist potency (target -> pKi); unlisted -> baseline
+    gpcr_hits: dict[str, float] = field(default_factory=dict)
+    gpcr_baseline: float = 4.5
+    # AiP450: explicit CYP inhibition probability (isoform -> prob in [0,1])
+    cyp_hits: dict[str, float] = field(default_factory=dict)
+    cyp_baseline: float = 0.08
 
 
 # SMILES are canonical-ish inputs; prepare.py canonicalizes them downstream.
@@ -61,6 +80,7 @@ DRUGS: dict[str, DrugProfile] = {
         },
         cohort_boost={"BCR_ABL": 2.0},
         tissue_boost={"blood": 0.4},
+        cyp_hits={"CYP3A4": 0.72, "CYP2D6": 0.58, "CYP2C9": 0.41},
     ),
     "nilotinib": DrugProfile(
         name="nilotinib",
@@ -71,6 +91,7 @@ DRUGS: dict[str, DrugProfile] = {
         },
         cohort_boost={"BCR_ABL": 2.2},
         tissue_boost={"blood": 0.4},
+        cyp_hits={"CYP3A4": 0.68, "CYP2C8": 0.44},
     ),
     "dasatinib": DrugProfile(
         name="dasatinib",
@@ -110,6 +131,7 @@ DRUGS: dict[str, DrugProfile] = {
         # AiCAD cell lines will NOT be explained by the top kinase (KDR is an
         # endothelial/angiogenesis target that cannot act in a monoculture).
         tissue_boost={"kidney": 2.3, "liver": 2.0},
+        cyp_hits={"CYP3A4": 0.55, "CYP2C9": 0.63, "CYP2C8": 0.5},
     ),
 }
 
@@ -189,6 +211,73 @@ def generate_aicad(
                     "cell_line": cl.name,
                     "tissue": cl.tissue,
                     "pGI50_pred": round(val, 3),
+                    "data_source": SYNTHETIC_MARKER,
+                }
+            )
+    return pd.DataFrame(rows)
+
+
+def generate_aigpro(
+    drug_names: list[str] | None = None,
+    panel: list[str] | None = None,
+    seed: int = 20261211,
+    noise_sd: float = 0.25,
+) -> pd.DataFrame:
+    """Generate synthetic AiGPro results (long format).
+
+    Columns: compound_id, target, pKi_pred, data_source. Same panel shape as
+    AiKPro (a target panel with a log-scale potency), so the selectivity
+    machinery in ``analyze.py`` applies unchanged. The demo kinase inhibitors
+    carry no real GPCR pharmacology, so by design they sit near baseline here
+    (an honest "nothing selective" profile) unless ``gpcr_hits`` is set.
+    """
+    drug_names = list(drug_names or DEFAULT_DRUGS)
+    panel = list(panel or DEFAULT_GPCR_PANEL)
+    rows: list[dict] = []
+    for name in drug_names:
+        prof = DRUGS[name]
+        rng = _rng(seed, f"aigpro:{name}")
+        for target in panel:
+            base = prof.gpcr_hits.get(target, prof.gpcr_baseline)
+            val = float(np.clip(base + rng.normal(0, noise_sd), 4.0, 11.0))
+            rows.append(
+                {
+                    "compound_id": name,
+                    "target": target,
+                    "pKi_pred": round(val, 3),
+                    "data_source": SYNTHETIC_MARKER,
+                }
+            )
+    return pd.DataFrame(rows)
+
+
+def generate_aip450(
+    drug_names: list[str] | None = None,
+    panel: list[str] | None = None,
+    seed: int = 20261211,
+    noise_sd: float = 0.04,
+) -> pd.DataFrame:
+    """Generate synthetic AiP450 results (long format).
+
+    Columns: compound_id, isoform, inhibition_prob, data_source. The value is a
+    LINEAR inhibition probability in [0, 1] (not a log potency), one row per CYP
+    isoform. Planted ``cyp_hits`` give a few drugs realistic CYP3A4/2C9
+    inhibition so the ADME/DDI digest has signal.
+    """
+    drug_names = list(drug_names or DEFAULT_DRUGS)
+    panel = list(panel or DEFAULT_CYP_PANEL)
+    rows: list[dict] = []
+    for name in drug_names:
+        prof = DRUGS[name]
+        rng = _rng(seed, f"aip450:{name}")
+        for iso in panel:
+            base = prof.cyp_hits.get(iso, prof.cyp_baseline)
+            val = float(np.clip(base + rng.normal(0, noise_sd), 0.0, 1.0))
+            rows.append(
+                {
+                    "compound_id": name,
+                    "isoform": iso,
+                    "inhibition_prob": round(val, 3),
                     "data_source": SYNTHETIC_MARKER,
                 }
             )

@@ -7,8 +7,70 @@ import logging
 import pandas as pd
 import pytest
 
-from kaidd.analyze import summarize_aikpro
-from kaidd.schema import get_model, normalize_result
+from kaidd.analyze import summarize_aigpro, summarize_aikpro, summarize_aip450
+from kaidd.schema import MODELS, PARAMKEY1_CODES, get_model, normalize_result
+
+
+def test_all_four_models_registered_with_confirmed_codes():
+    """SPEC: the four MiLearn model codes confirmed from the live form."""
+    assert set(MODELS) == {"aicad", "aigpro", "aikpro", "aip450"}
+    assert PARAMKEY1_CODES == {
+        "aicad": "A", "aigpro": "B", "aikpro": "C", "aip450": "D",
+    }
+    for key, code in PARAMKEY1_CODES.items():
+        assert get_model(key).param_key1 == code
+    # no model is left with an unknown code
+    assert all(m.param_key1 is not None for m in MODELS.values())
+
+
+def test_aikpro_code_is_C_not_a_guess():
+    """Regression: AiKPro's paramKey1 was unknown; it is confirmed 'C'."""
+    assert get_model("aikpro").param_key1 == "C"
+
+
+def test_aip450_is_linear_probability_not_log():
+    """AiP450 inhibition is a linear probability in [0,1], not a log potency."""
+    m = get_model("aip450")
+    assert m.value_is_log is False
+    assert m.value_column == "inhibition_prob"
+    assert m.entity_columns == ("isoform",)
+
+
+def test_aip450_normalizes_raw_columns():
+    raw = pd.DataFrame(
+        {"compound": ["x", "x"], "cyp": ["CYP3A4", "CYP2D6"],
+         "inhibition": [0.72, 0.1]}
+    )
+    df, report = normalize_result(raw, get_model("aip450"))
+    assert list(df.columns) == ["compound_id", "isoform", "inhibition_prob"]
+    assert report.renamed["cyp"] == "isoform"
+
+
+def test_aigpro_is_target_panel_like_aikpro():
+    raw = pd.DataFrame(
+        {"compound": ["x", "x"], "receptor": ["DRD2", "ADRB2"],
+         "pKi": [8.0, 4.5]}
+    )
+    df, _ = normalize_result(raw, get_model("aigpro"))
+    assert list(df.columns) == ["compound_id", "target", "pKi_pred"]
+    s = summarize_aigpro(df)["x"]
+    assert s.top_target == "DRD2"
+    assert s.n_targets == 2
+
+
+def test_aip450_summary_flags_inhibited_isoforms():
+    df = pd.DataFrame(
+        {
+            "compound_id": ["c", "c", "c"],
+            "isoform": ["CYP3A4", "CYP2D6", "CYP1A2"],
+            "inhibition_prob": [0.72, 0.55, 0.08],
+        }
+    )
+    s = summarize_aip450(df)["c"]
+    assert s.n_isoforms == 3
+    assert s.n_inhibited == 2
+    assert {iso for iso, _ in s.inhibited} == {"CYP3A4", "CYP2D6"}
+    assert s.max_isoform == "CYP3A4"
 
 
 def test_normalize_maps_raw_column_names():

@@ -183,6 +183,110 @@ def summarize_aikpro(
 
 
 # ---------------------------------------------------------------------------
+# AiGPro summary (GPCR antagonist panel; same shape as AiKPro, no kinase family)
+# ---------------------------------------------------------------------------
+
+@dataclass
+class AiGProSummary:
+    compound_id: str
+    n_targets: int
+    top_target: str
+    top_pki: float
+    median_pki: float
+    n_hits: int
+    hit_fraction: float
+    top_targets: list[tuple[str, float]]
+    margin_top_median: float
+    margin_top6: float
+    selectivity_gini_linear: float
+
+
+def summarize_aigpro(
+    df: pd.DataFrame, top_n: int = 5, hit_threshold: float = HIT_PKD_THRESHOLD
+) -> dict[str, AiGProSummary]:
+    """One ``AiGProSummary`` per compound from a long AiGPro frame.
+
+    Expects columns: compound_id, target, pKi_pred. GPCR targets are not mapped
+    to families here (the kinase family table does not apply), so this reports
+    selectivity only — no family breakdown.
+    """
+    out: dict[str, AiGProSummary] = {}
+    for cid, g in df.groupby("compound_id", sort=True):
+        g = g.sort_values("pKi_pred", ascending=False).reset_index(drop=True)
+        pki = g["pKi_pred"].to_numpy(dtype=float)
+        hits = g[g["pKi_pred"] >= hit_threshold]
+        out[str(cid)] = AiGProSummary(
+            compound_id=str(cid),
+            n_targets=len(g),
+            top_target=str(g.loc[0, "target"]),
+            top_pki=round(float(pki[0]), 3),
+            median_pki=round(float(np.median(pki)), 3),
+            n_hits=int(len(hits)),
+            hit_fraction=round(len(hits) / len(g), 4) if len(g) else 0.0,
+            top_targets=[
+                (str(r.target), round(float(r.pKi_pred), 3))
+                for r in g.head(top_n).itertuples()
+            ],
+            margin_top_median=round(float(pki[0] - np.median(pki)), 3),
+            margin_top6=round(top_minus_nth_margin(pki, 6), 3),
+            selectivity_gini_linear=round(selectivity_gini(pki, "linear"), 4),
+        )
+    return out
+
+
+# ---------------------------------------------------------------------------
+# AiP450 summary (CYP450 inhibition; LINEAR probability panel)
+# ---------------------------------------------------------------------------
+
+#: Probability at or above which an isoform is called "inhibited". This is a
+#: linear probability in [0, 1] — NOT a log potency, so Gini/selectivity metrics
+#: do not apply (see schema AIP450.value_is_log=False).
+CYP_INHIBITION_THRESHOLD = 0.5
+
+
+@dataclass
+class AiP450Summary:
+    compound_id: str
+    n_isoforms: int
+    inhibited: list[tuple[str, float]]  # (isoform, prob) with prob >= threshold
+    n_inhibited: int
+    max_isoform: str
+    max_prob: float
+    threshold: float = CYP_INHIBITION_THRESHOLD
+
+
+def summarize_aip450(
+    df: pd.DataFrame, threshold: float = CYP_INHIBITION_THRESHOLD
+) -> dict[str, AiP450Summary]:
+    """One ``AiP450Summary`` per compound from a long AiP450 frame.
+
+    Expects columns: compound_id, isoform, inhibition_prob. Reports which CYP
+    isoforms are predicted inhibited (prob >= threshold) — the drug-drug-
+    interaction / ADME flag — rather than any inequality metric, because the
+    value is a linear probability, not a potency.
+    """
+    out: dict[str, AiP450Summary] = {}
+    for cid, g in df.groupby("compound_id", sort=True):
+        g = g.sort_values("inhibition_prob", ascending=False).reset_index(drop=True)
+        prob = g["inhibition_prob"].to_numpy(dtype=float)
+        inhibited = [
+            (str(r.isoform), round(float(r.inhibition_prob), 3))
+            for r in g.itertuples()
+            if float(r.inhibition_prob) >= threshold
+        ]
+        out[str(cid)] = AiP450Summary(
+            compound_id=str(cid),
+            n_isoforms=len(g),
+            inhibited=inhibited,
+            n_inhibited=len(inhibited),
+            max_isoform=str(g.loc[0, "isoform"]),
+            max_prob=round(float(prob[0]), 3),
+            threshold=threshold,
+        )
+    return out
+
+
+# ---------------------------------------------------------------------------
 # AiCAD summary
 # ---------------------------------------------------------------------------
 

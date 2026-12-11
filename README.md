@@ -4,8 +4,19 @@ A pipeline to submit molecules to the [KAIDD](https://www.kaidd.re.kr) MiLearn
 models, collect their predictions, analyze them deterministically, and interpret
 the result with an LLM.
 
-- **AiCAD** — predicted sensitivity (pGI50) across ~960 cancer cell lines
-- **AiKPro** — predicted binding (pKd) across ~200 kinases
+The MiLearn platform hosts four models (tabs confirmed live on 2026-12-11):
+
+| tab | code | what it predicts |
+|-----|------|------------------|
+| **aicad** | `A` | sensitivity (pGI50) across ~960 cancer cell lines |
+| **aigpro** | `B` | GPCR–ligand antagonist activity (target panel) |
+| **aikpro** | `C` | kinase–ligand inhibition / binding (pKd) across ~200 kinases |
+| **aip450** | `D` | CYP450 inhibition probability (ADME / drug–drug interactions) |
+
+All four are wired in `schema.py` and submittable. The headline analyses
+(selectivity, cohort tests, cross-panel check) target AiCAD + AiKPro; AiGPro
+reuses the target-panel selectivity machinery, and AiP450 is summarised by which
+CYP isoforms clear an inhibition-probability threshold.
 
 This is a **learning project**. Its goal is not "I used an AI drug-discovery
 platform" but "I designed a pipeline and tested its limits." So the code is
@@ -19,24 +30,39 @@ The LLM receives only a compact digest (markdown), never the raw rows.
 
 Raw results are ~200 rows/compound (AiKPro) and ~960 rows/compound (AiCAD) —
 thousands of rows. If the LLM did the arithmetic, **a wrong sum would go
-unnoticed.** Observed compression on the 6-drug demo: 7,176 rows / ~385 KB →
-a ~4.5 KB, ~46-line markdown digest (≈1% of the raw size, ≈43% of the equivalent
-JSON summary).
+unnoticed.** Observed compression on the 6-drug, 4-model demo: 7,338 rows /
+~240 KB → a ~6.4 KB, 58-line markdown digest (≈2.6% of the raw size).
 
-## Important: the live backend was down
+## Live backend status
 
-Verified 2026-12-08 (not a guess):
+**2026-12-08 (plain HTTP):** `POST .../miLearn/data.ajax` → HTTP 500, body `{}`;
+a bare-fetch of the platform path → 404. Looked down.
 
-- `POST .../platform/miLearn/data.ajax` → **HTTP 500**, `application/json`, body `{}`
-  (the form was valid — this is a server-side exception, not a request-format error)
-- `view.ajax` → 404
-- the project's notice board stopped on 2025-08-20; the funding period ended 2026-12
+**2026-12-11 (JS-rendered browser, read-only):** the MiLearn platform UI is in
+fact **up**. Rendering the SPA shows a working form at
+`.../platform/miLearn/index.do` with the four model tabs and a submit → *JobID*
+(reception number) → *result lookup* flow. The earlier 404 was an artefact of
+fetching without JavaScript. From the page's own source, the submission contract
+was **confirmed** (no molecule was ever submitted — this was all read-only):
 
-**So this pipeline is mock-first.** Everything runs on offline fixtures by
-default. The live transport exists but is **guarded**: it refuses to run without
-explicit approval, enforces a ≥ 5 s rate limit and ≤ 2 retries, and aborts on
-consecutive failures. Do not develop against the live server, and never hammer
-it — it is a free public service.
+- model select calls `fn_view_page('A'|'B'|'C'|'D', …)` → sets hidden `#paramKey1`
+- submit: `POST data.ajax` with `FormData` → `{ "receptionNumber": … }`
+  (200 ok · 400 → `res.msg` · 500 → server error)
+- fields: `paramKey1`=model code, `paramKeyList1`=ID (per row), `paramKeyList2`=
+  Smiles (per row), `paramKey50`=reception number
+- fetch: `POST result.ajax` with `paramKey50` → `{ "status", "archive" }`,
+  `status ∈ { "Completed", "ing", "Failed" }`
+- reception number valid **7 days**; results take **6–12 h**
+
+> **UI up ≠ backend confirmed.** The form rendering does not prove the inference
+> backend processes a job (that needs a real submission + a 6–12 h wait, which
+> requires explicit human approval each time). So the pipeline stays mock-first.
+
+**This pipeline is mock-first.** Everything runs on offline fixtures by default.
+The live transport exists but is **guarded**: it refuses to run without explicit
+approval, enforces a ≥ 5 s rate limit and ≤ 2 retries, and aborts on consecutive
+failures. Do not develop against the live server, and never hammer it — it is a
+free public service.
 
 ## Install
 
@@ -198,11 +224,15 @@ python fixtures/make_synthetic.py
 
 - **Synthetic, not real.** All demo numbers are generated. They demonstrate the
   pipeline; they say nothing about any real molecule.
-- **AiKPro's `paramKey1` model code is unknown.** Only AiCAD (`A`) is confirmed.
-  Live AiKPro submission is blocked until the code is found (candidates in
-  `schema.py`), which needs a minimal, human-approved probe of the live server.
-- **The live backend was returning HTTP 500.** The pipeline cannot be validated
-  end-to-end against the real service right now.
+- **All four `paramKey1` codes are now confirmed** from the live form
+  (A/B/C/D — see `schema.py`), so every model is submittable. But the
+  **result column names** for aigpro/aip450 are still provisional (no real
+  result file has been downloaded), so their `column_map` and value columns may
+  need adjusting once a real job completes.
+- **Backend processing is still unverified.** The platform UI is up (2026-12-11)
+  but no molecule has been submitted, so the pipeline is not yet validated
+  end-to-end against the real service. Doing so needs a human-approved
+  submission and a 6–12 h wait.
 - **Predictions, not measurements.** pKd is predicted binding; pGI50 is
   predicted cell-line sensitivity — not human efficacy.
 - **Applicability domain.** Conclusions are bounded by which kinases/cell lines

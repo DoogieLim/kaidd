@@ -15,7 +15,14 @@ from __future__ import annotations
 
 import json
 
-from .analyze import AiCADSummary, AiKProSummary, CohortTestResult, CrossPanelFlag
+from .analyze import (
+    AiCADSummary,
+    AiGProSummary,
+    AiKProSummary,
+    AiP450Summary,
+    CohortTestResult,
+    CrossPanelFlag,
+)
 
 SYNTHETIC_WARNING = (
     "> ⚠️ SYNTHETIC DATA — generated for testing, NOT real KAIDD predictions. "
@@ -45,6 +52,28 @@ def _aikpro_line(s: AiKProSummary) -> str:
     )
 
 
+def _aigpro_line(s: AiGProSummary) -> str:
+    tops = ", ".join(f"{t}:{v}" for t, v in s.top_targets[:3])
+    return (
+        f"- **AiGPro** (GPCR) · top **{s.top_target}** (pKi {s.top_pki}) · "
+        f"{s.n_hits} hits ({s.hit_fraction:.1%}) · "
+        f"margin top1−6th {s.margin_top6} · linear-Gini {s.selectivity_gini_linear} · "
+        f"top3: {tops}"
+    )
+
+
+def _aip450_line(s: AiP450Summary) -> str:
+    if s.inhibited:
+        inh = ", ".join(f"{iso}:{p}" for iso, p in s.inhibited)
+    else:
+        inh = "none above threshold"
+    return (
+        f"- **AiP450** (CYP/ADME) · {s.n_inhibited}/{s.n_isoforms} isoform(s) "
+        f"predicted inhibited (p≥{s.threshold}) · max {s.max_isoform} ({s.max_prob}) · "
+        f"inhibited: {inh}"
+    )
+
+
 def _aicad_line(s: AiCADSummary) -> str:
     top_lines = ", ".join(
         f"{n}({t}):{v}" for n, t, v in s.top_cell_lines[:3]
@@ -64,14 +93,18 @@ def build_digest(
     cohort_tests: dict[str, list[CohortTestResult]] | None = None,
     cross_flags: dict[str, list[CrossPanelFlag]] | None = None,
     synthetic: bool = True,
+    aigpro: dict[str, AiGProSummary] | None = None,
+    aip450: dict[str, AiP450Summary] | None = None,
 ) -> str:
     """Assemble the markdown digest block for the LLM prompt."""
     aikpro = aikpro or {}
     aicad = aicad or {}
     cohort_tests = cohort_tests or {}
     cross_flags = cross_flags or {}
+    aigpro = aigpro or {}
+    aip450 = aip450 or {}
 
-    compounds = sorted(set(aikpro) | set(aicad))
+    compounds = sorted(set(aikpro) | set(aicad) | set(aigpro) | set(aip450))
     lines: list[str] = []
     if synthetic:
         lines.append(SYNTHETIC_WARNING)
@@ -89,8 +122,12 @@ def build_digest(
                     f"  - ⚠️ unmapped-family hit targets: "
                     f"{', '.join(aikpro[cid].unknown_family_targets)}"
                 )
+        if cid in aigpro:
+            lines.append(_aigpro_line(aigpro[cid]))
         if cid in aicad:
             lines.append(_aicad_line(aicad[cid]))
+        if cid in aip450:
+            lines.append(_aip450_line(aip450[cid]))
 
         for ct in cohort_tests.get(cid, []):
             star = " **(significant)**" if ct.significant else ""

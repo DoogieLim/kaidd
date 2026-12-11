@@ -119,20 +119,30 @@ class MockTransport:
         known = set(synthetic.DEFAULT_DRUGS)
         demo_ids = [i for i in ids if i in known]
         use_ids = demo_ids or ids  # fall back to whatever was submitted
+        names = use_ids if demo_ids else None
 
         if model.key == "aikpro":
-            df = synthetic.generate_aikpro(drug_names=use_ids if demo_ids else None)
-            if not demo_ids:
-                df = df.assign(compound_id=_broadcast_ids(df, ids, "target"))
-            raw = df.rename(columns={"pKd_pred": "pKd", "target": "kinase",
-                                     "compound_id": "compound"})
-        else:
-            df = synthetic.generate_aicad(drug_names=use_ids if demo_ids else None)
-            if not demo_ids:
-                df = df.assign(compound_id=_broadcast_ids(df, ids, "cell_line"))
-            raw = df.rename(columns={"pGI50_pred": "pGI50", "cell_line": "cellLine",
-                                     "compound_id": "compound"})
-        return raw
+            df = synthetic.generate_aikpro(drug_names=names)
+            entity, raw_names = "target", {"pKd_pred": "pKd", "target": "kinase",
+                                           "compound_id": "compound"}
+        elif model.key == "aigpro":
+            df = synthetic.generate_aigpro(drug_names=names)
+            entity, raw_names = "target", {"pKi_pred": "pKi", "target": "receptor",
+                                           "compound_id": "compound"}
+        elif model.key == "aip450":
+            df = synthetic.generate_aip450(drug_names=names)
+            entity, raw_names = "isoform", {"inhibition_prob": "inhibition",
+                                            "isoform": "cyp",
+                                            "compound_id": "compound"}
+        else:  # aicad
+            df = synthetic.generate_aicad(drug_names=names)
+            entity, raw_names = "cell_line", {"pGI50_pred": "pGI50",
+                                              "cell_line": "cellLine",
+                                              "compound_id": "compound"}
+
+        if not demo_ids:
+            df = df.assign(compound_id=_broadcast_ids(df, ids, entity))
+        return df.rename(columns=raw_names)
 
 
 def _broadcast_ids(df: pd.DataFrame, ids: list[str], entity_col: str) -> list[str]:

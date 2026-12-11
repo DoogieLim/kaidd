@@ -10,10 +10,17 @@ A wide table would be ~200 / ~960 columns, and adding a single target or cell
 line to the panel would break the schema. Long format is stable under panel
 changes and is what every downstream aggregation in ``analyze.py`` expects.
 
-The real column names produced by KAIDD are **not yet known** (the backend was
-down when this was written, see README). The parser therefore maps raw columns
-through an explicit table. A raw column that is not in the mapping is **not
-silently dropped** — ``normalize_result`` emits a warning for it.
+The four MiLearn model codes (``paramKey1``) were **confirmed from the live web
+form on 2026-12-11** (the sidebar calls ``fn_view_page('A'|'B'|'C'|'D', ...)``):
+
+    aicad='A', aigpro='B', aikpro='C', aip450='D'
+
+The real *result column names* produced by KAIDD are still not confirmed (no
+result file has been downloaded — that needs a real submission + a 6-12h wait).
+The parser therefore maps raw columns through an explicit table. A raw column
+that is not in the mapping is **not silently dropped** — ``normalize_result``
+emits a warning for it. The value columns for aigpro/aip450 are provisional (see
+each ModelSpec) until a real result file confirms them.
 """
 
 from __future__ import annotations
@@ -39,9 +46,8 @@ class ModelSpec:
     param_key1: str | None
     """The ``paramKey1`` model code sent on submission.
 
-    ``"A"`` for AiCAD, confirmed by reverse-engineering the web form. The AiKPro
-    code is **unconfirmed** (``None`` here until a human-approved probe finds
-    it); candidates are listed in ``AIKPRO_PARAMKEY1_CANDIDATES``.
+    All four codes were confirmed from the live web form (2026-12-11):
+    aicad='A', aigpro='B', aikpro='C', aip450='D'. See ``PARAMKEY1_CODES``.
     """
 
     entity_columns: tuple[str, ...]
@@ -65,9 +71,15 @@ class ModelSpec:
         return ["compound_id", *self.entity_columns, self.value_column]
 
 
-# Candidate paramKey1 values for AiKPro, to try (minimally, with human approval)
-# against the live server. "A" is AiCAD; the AiKPro code was never observed.
-AIKPRO_PARAMKEY1_CANDIDATES: tuple[str, ...] = ("B", "K", "P", "aikpro")
+# The MiLearn model codes, confirmed from the live web form on 2026-12-11.
+# The sidebar menu items call ``fn_view_page('<CODE>', '<name>', this)`` which
+# sets the hidden ``#paramKey1`` input to this code before submission.
+PARAMKEY1_CODES: dict[str, str] = {
+    "aicad": "A",
+    "aigpro": "B",
+    "aikpro": "C",
+    "aip450": "D",
+}
 
 
 AICAD = ModelSpec(
@@ -99,7 +111,7 @@ AICAD = ModelSpec(
 AIKPRO = ModelSpec(
     key="aikpro",
     display_name="AiKPro",
-    param_key1=None,  # unknown — must be discovered via human-approved probe
+    param_key1="C",  # confirmed from the live web form (2026-12-11)
     entity_columns=("target",),
     value_column="pKd_pred",
     column_map={
@@ -119,7 +131,69 @@ AIKPRO = ModelSpec(
     value_is_log=True,
 )
 
-MODELS: dict[str, ModelSpec] = {m.key: m for m in (AICAD, AIKPRO)}
+# AiGPro — GPCR–ligand antagonist-activity prediction (MiLearn tab "aigpro").
+# Confirmed: it is a target-panel affinity model, same shape as AiKPro. The
+# value column name is PROVISIONAL (no real result file seen yet); it is a
+# log-scale potency (treated like pKi). Update column_map once confirmed.
+AIGPRO = ModelSpec(
+    key="aigpro",
+    display_name="AiGPro",
+    param_key1="B",  # confirmed from the live web form (2026-12-11)
+    entity_columns=("target",),
+    value_column="pKi_pred",
+    column_map={
+        "compound": "compound_id",
+        "compound_id": "compound_id",
+        "id": "compound_id",
+        "mol_id": "compound_id",
+        "target": "target",
+        "gpcr": "target",
+        "receptor": "target",
+        "gene": "target",
+        "gene_symbol": "target",
+        "pki": "pKi_pred",
+        "pki_pred": "pKi_pred",
+        "pic50": "pKi_pred",
+        "predicted_pki": "pKi_pred",
+        "value": "pKi_pred",
+    },
+    value_is_log=True,
+)
+
+# AiP450 — CYP450 inhibition (ADME). A SMALL fixed panel of CYP isoforms, with a
+# per-isoform inhibition score. The score is a LINEAR probability in [0, 1]
+# (value_is_log=False), NOT a log potency — so inequality/Gini-style metrics do
+# not apply; it is summarised by which isoforms clear a probability threshold.
+# The value column name is PROVISIONAL until a real result file confirms it.
+AIP450 = ModelSpec(
+    key="aip450",
+    display_name="AiP450",
+    param_key1="D",  # confirmed from the live web form (2026-12-11)
+    entity_columns=("isoform",),
+    value_column="inhibition_prob",
+    column_map={
+        "compound": "compound_id",
+        "compound_id": "compound_id",
+        "id": "compound_id",
+        "mol_id": "compound_id",
+        "isoform": "isoform",
+        "cyp": "isoform",
+        "enzyme": "isoform",
+        "target": "isoform",
+        "inhibition": "inhibition_prob",
+        "inhibition_prob": "inhibition_prob",
+        "inhibition_probability": "inhibition_prob",
+        "prob": "inhibition_prob",
+        "probability": "inhibition_prob",
+        "score": "inhibition_prob",
+        "value": "inhibition_prob",
+    },
+    value_is_log=False,
+)
+
+MODELS: dict[str, ModelSpec] = {
+    m.key: m for m in (AICAD, AIGPRO, AIKPRO, AIP450)
+}
 
 
 def get_model(key: str) -> ModelSpec:
