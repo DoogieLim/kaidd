@@ -1,1 +1,209 @@
-# kaidd
+# KAIDD MiLearn pipeline
+
+A pipeline to submit molecules to the [KAIDD](https://www.kaidd.re.kr) MiLearn
+models, collect their predictions, analyze them deterministically, and interpret
+the result with an LLM.
+
+- **AiCAD** — predicted sensitivity (pGI50) across ~960 cancer cell lines
+- **AiKPro** — predicted binding (pKd) across ~200 kinases
+
+This is a **learning project**. Its goal is not "I used an AI drug-discovery
+platform" but "I designed a pipeline and tested its limits." So the code is
+written to make **what can go wrong, and why, visible** — the failure modes are
+encoded as named functions and tests, not hidden.
+
+## Design principle: numbers by code, interpretation by LLM
+
+Every aggregation, sort, statistic, and dedup is done in deterministic Python.
+The LLM receives only a compact digest (markdown), never the raw rows.
+
+Raw results are ~200 rows/compound (AiKPro) and ~960 rows/compound (AiCAD) —
+thousands of rows. If the LLM did the arithmetic, **a wrong sum would go
+unnoticed.** Observed compression on the 6-drug demo: 7,176 rows / ~385 KB →
+a ~4.5 KB, ~46-line markdown digest (≈1% of the raw size, ≈43% of the equivalent
+JSON summary).
+
+## Important: the live backend was down
+
+Verified 2026-12-08 (not a guess):
+
+- `POST .../platform/miLearn/data.ajax` → **HTTP 500**, `application/json`, body `{}`
+  (the form was valid — this is a server-side exception, not a request-format error)
+- `view.ajax` → 404
+- the project's notice board stopped on 2025-08-20; the funding period ended 2026-12
+
+**So this pipeline is mock-first.** Everything runs on offline fixtures by
+default. The live transport exists but is **guarded**: it refuses to run without
+explicit approval, enforces a ≥ 5 s rate limit and ≤ 2 retries, and aborts on
+consecutive failures. Do not develop against the live server, and never hammer
+it — it is a free public service.
+
+## Install
+
+```bash
+pip install -e .            # core (rdkit, pandas, numpy, scipy, requests)
+pip install -e '.[anthropic]'   # optional: step 5 via Anthropic
+pip install -e '.[gemini]'      # optional: step 5 via Google Gemini
+pip install -e '.[dev]'         # pytest
+```
+
+(or use `uv pip install -e .`). Python ≥ 3.11.
+
+## Quickstart — the whole pipeline, offline
+
+```bash
+python -m kaidd.cli demo --out data/demo
+```
+
+This runs all stages on the 6 demo drugs with no network and no API key:
+prepare → mock submit/fetch (both models) → analyze → digest → interpret
+(offline adapter). Outputs land in `data/demo/` (`molecules.csv`,
+`*_result.csv`, `jobs.jsonl`, `digest.md`, `interpretation.md`).
+
+To get a real LLM interpretation, set a key (see `.env.example`) and:
+
+```bash
+python -m kaidd.cli demo --out data/demo --provider anthropic
+```
+
+## Stage by stage
+
+```bash
+# 1. prepare: SMILES -> canonical, dedup, properties, drug-likeness flags
+python -m kaidd.cli prepare --input fixtures/molecules_demo.csv --out data
+
+# 2. submit (mock by default) -> writes a reception number to jobs.jsonl
+python -m kaidd.cli submit --input data/kaidd_input.csv --model aicad
+
+# 3. fetch later (results take 6-12h; reception valid 7 days)
+python -m kaidd.cli fetch --reception <NUMBER> --model aicad --out data
+
+# 4+4b. analyze -> digest.md
+python -m kaidd.cli analyze --aikpro data/aikpro_result.csv \
+    --aicad data/aicad_result.csv --out data --synthetic
+
+# 5. interpret
+python -m kaidd.cli interpret --digest data/digest.md --provider offline
+```
+
+Submit and fetch are **separate** on purpose: results take 6–12 h and reception
+numbers expire after 7 days, so every submission is logged to `jobs.jsonl`
+immediately (timestamp, model, compound ids, reception number).
+
+### Going live (needs approval)
+
+```bash
+python -m kaidd.cli submit --input data/kaidd_input.csv --model aicad \
+    --live --i-have-approval
+```
+
+`--live` without `--i-have-approval` is refused. Ask a human first — every time.
+
+## What the analysis computes, and the traps it avoids
+
+**AiKPro (per compound):** top target & pKd, hit count (pKd ≥ 7) and fraction,
+top-N targets, `top1 − median` and `top1 − 6th` margins, and the **kinase
+families** (Manning groups) the hits fall in.
+
+**AiCAD (per compound):** median pGI50, IQR, `max − median` margin, top-N cell
+lines, and per-tissue median (top & bottom).
+
+Two statistical traps are coded as explicit, named functions (`analyze.py`):
+
+1. **Inequality metrics on a log scale.** pKd/pGI50 are already logarithmic. A
+   Gini coefficient on pKd barely separates a promiscuous from a selective
+   compound and can even invert the ordering (observed: dasatinib 0.09 vs
+   erlotinib 0.04 — the *promiscuous* one scores higher). Converted to a linear
+   binding constant (Ka = 10^pKd) it separates correctly (0.96 vs 0.99). So
+   `selectivity_gini(..., scale="linear")` is the default; the log path exists
+   only to demonstrate the failure. In practice the simple `top1 − 6th` pKd
+   margin is the most robust selectivity metric (observed ~0.4 vs ~4.3).
+
+2. **Counting points beyond mean ± 2 SD.** With ~960 cell lines, ~22 fall
+   outside 2 SD by chance alone — the count is an artifact of sample size, not
+   evidence. Instead, `prespecified_cohort_test` compares a cohort defined
+   *before* looking at the data (a mutation marker in `cell_lines.py`) against
+   the rest with a Mann-Whitney U test. (`naive_outlier_count` is kept, labelled
+   as an anti-pattern, only to contrast.)
+
+**Cross-panel check.** `cross_panel_check` flags when the top kinase cannot
+mechanistically drive the top cell-line sensitivity — e.g. sorafenib's top
+target KDR/VEGFR2 is an angiogenesis receptor that cannot act in a monoculture
+dish. It is deliberately narrow: numbers alone cannot tell a model error from a
+mechanism that in-vitro assays simply cannot capture, and the flag says so.
+
+## Result schema — long format, always
+
+```
+AiKPro : compound_id, target,    pKd_pred
+AiCAD  : compound_id, cell_line, tissue, pGI50_pred
+```
+
+Wide format would make AiKPro ~200 columns and break the moment a target is
+added. The parser maps raw KAIDD columns through an explicit table
+(`schema.py`); a raw column not in the table is **warned about, not silently
+dropped**, and a missing required column raises.
+
+## Tests
+
+```bash
+pytest
+```
+
+The tests are the project's proof. They check, among others:
+
+- `CCO` and `OCC` collapse to one molecule (canonical dedup), and parse failures
+  are reported, not dropped;
+- the planted pharmacology is recovered (imatinib → ABL1; gefitinib/erlotinib →
+  EGFR single family; dasatinib → ≥ 15 hits);
+- a log-scale Gini **fails** to rank selectivity (educational, with reasons);
+- a pre-specified cohort test recovers the BCR-ABL signal (with a negative
+  control), while the naive outlier count is shown to be uninformative;
+- the long-format schema survives a new target (rows, not columns);
+- `--mock` touches the network **never** (sockets are blocked in the test).
+
+## Synthetic data
+
+`fixtures/make_synthetic.py` generates the demo data with **known, planted**
+pharmacology, so the analysis can be tested against ground truth. Every row
+carries `data_source = SYNTHETIC_NOT_KAIDD` and every file a `# SYNTHETIC`
+header — so it can never be mistaken for real output.
+
+```bash
+python fixtures/make_synthetic.py
+```
+
+## Limits (read this)
+
+- **Synthetic, not real.** All demo numbers are generated. They demonstrate the
+  pipeline; they say nothing about any real molecule.
+- **AiKPro's `paramKey1` model code is unknown.** Only AiCAD (`A`) is confirmed.
+  Live AiKPro submission is blocked until the code is found (candidates in
+  `schema.py`), which needs a minimal, human-approved probe of the live server.
+- **The live backend was returning HTTP 500.** The pipeline cannot be validated
+  end-to-end against the real service right now.
+- **Predictions, not measurements.** pKd is predicted binding; pGI50 is
+  predicted cell-line sensitivity — not human efficacy.
+- **Applicability domain.** Conclusions are bounded by which kinases/cell lines
+  are in the panel. A target or tissue not in the panel cannot be assessed.
+- **The kinase-family table is teaching-scale** (~236 kinases, Manning 2002
+  groups), not an authoritative kinome. Unmapped targets are flagged, not
+  guessed.
+
+## Layout
+
+```
+src/kaidd/
+  prepare.py     1.  SMILES -> canonical, dedup, properties
+  client.py      2/3 submit / fetch (mock | live), jobs.jsonl
+  schema.py          long-format schemas + raw-column mapping
+  families.py        kinase -> Manning group table
+  cell_lines.py      ~960 cell-line panel + mutation-marker cohorts
+  synthetic.py       planted-signal synthetic generator
+  analyze.py     4.  aggregation, selectivity, cohort tests, cross-panel
+  digest.py      4b. compress to markdown for the LLM
+  interpret.py   5.  LLM adapters (offline | anthropic | gemini)
+  cli.py             command-line interface
+tests/               the proof
+fixtures/            synthetic data, server-response samples, demo input
+```

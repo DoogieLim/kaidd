@@ -1,0 +1,22 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.eggs/
+build/
+dist/
+.venv/
+venv/
+
+# tooling caches
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+
+# secrets — never commit real keys
+.env
+
+# pipeline outputs (generated; jobs.jsonl holds reception numbers you may want
+# to keep elsewhere, but not in git)
+data/
+!data/.gitkeep

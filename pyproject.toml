@@ -1,0 +1,37 @@
+[project]
+name = "kaidd-pipeline"
+version = "0.1.0"
+description = "Submit molecules to the KAIDD MiLearn models (AiCAD, AiKPro), collect results, and interpret them with an LLM. Numbers by code, interpretation by LLM."
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+    "rdkit>=2024.3",
+    "pandas>=2.0",
+    "numpy>=1.24",
+    "scipy>=1.11",
+    "requests>=2.31",
+]
+
+[project.optional-dependencies]
+# LLM backends are optional: the pipeline runs through step 4b (digest) with no
+# network and no API keys. Install one of these only to run step 5 (interpret).
+anthropic = ["anthropic>=0.40"]
+gemini = ["google-genai>=0.3"]
+dev = ["pytest>=8.0"]
+
+[project.scripts]
+kaidd = "kaidd.cli:main"
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-ra"
+markers = [
+    "live: tests that would touch the real KAIDD server (never run by default)",
+]
