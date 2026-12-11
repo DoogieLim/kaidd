@@ -40,6 +40,7 @@ import numpy as np
 import pandas as pd
 from scipy import stats
 
+from .admet import ENDPOINTS_BY_NAME, LIPINSKI_ENDPOINTS, SHORT_LABEL
 from .families import family_of
 
 logger = logging.getLogger(__name__)
@@ -282,6 +283,85 @@ def summarize_aip450(
             max_isoform=str(g.loc[0, "isoform"]),
             max_prob=round(float(prob[0]), 3),
             threshold=threshold,
+        )
+    return out
+
+
+# ---------------------------------------------------------------------------
+# WPLite summary (ADMET property panel; heterogeneous scales, no aggregation)
+# ---------------------------------------------------------------------------
+
+@dataclass
+class WPLiteSummary:
+    compound_id: str
+    n_endpoints: int
+    endpoints: dict[str, float]  # property -> value (all, in catalog order)
+    lipinski_violations: list[str]  # human-readable, e.g. "MW 612.0>500"
+    n_lipinski_violations: int
+    passes_ro5: bool  # Lipinski rule of five: at most one violation
+    tox_flags: list[tuple[str, float]]  # (property, prob) with prob >= flag_high
+    absorption_flags: list[tuple[str, float]]  # (property, value) below flag_low
+    unknown_endpoints: list[str] = field(default_factory=list)
+
+
+def summarize_wplite(df: pd.DataFrame) -> dict[str, WPLiteSummary]:
+    """One ``WPLiteSummary`` per compound from a long WPLite frame.
+
+    Expects columns: compound_id, property, value. Each property lives on its
+    own scale, so NOTHING is aggregated across properties (no mean, no Gini).
+    Code applies only objective, generic (NOT KAIDD) heuristics from
+    ``admet.py``: Lipinski rule-of-five violation count, toxicity-classifier
+    flags (prob >= flag_high), and absorption flags (value < flag_low). The
+    developability judgement is left to the LLM.
+
+    An endpoint not in the catalog is not dropped silently: it is still kept in
+    ``endpoints`` and listed in ``unknown_endpoints`` with a warning.
+    """
+    out: dict[str, WPLiteSummary] = {}
+    catalog_order = list(ENDPOINTS_BY_NAME)
+    for cid, g in df.groupby("compound_id", sort=True):
+        values: dict[str, float] = {
+            str(r.property): float(r.value) for r in g.itertuples()
+        }
+        # Order: catalog order first, then any extras, so the digest is stable.
+        ordered = {k: values[k] for k in catalog_order if k in values}
+        extras = [k for k in values if k not in ENDPOINTS_BY_NAME]
+        for k in extras:
+            ordered[k] = values[k]
+        if extras:
+            logger.warning(
+                "%s: %d WPLite endpoint(s) not in catalog, kept but unflagged: %s",
+                cid, len(extras), ", ".join(sorted(extras)),
+            )
+
+        lip: list[str] = []
+        for name in LIPINSKI_ENDPOINTS:
+            ep = ENDPOINTS_BY_NAME[name]
+            if name in ordered and ep.flag_high is not None and ordered[name] > ep.flag_high:
+                lbl = SHORT_LABEL.get(name, name)
+                lip.append(f"{lbl} {ordered[name]:g}>{ep.flag_high:g}")
+
+        tox: list[tuple[str, float]] = []
+        absorp: list[tuple[str, float]] = []
+        for name, val in ordered.items():
+            ep = ENDPOINTS_BY_NAME.get(name)
+            if ep is None:
+                continue
+            if ep.category == "toxicity" and ep.flag_high is not None and val >= ep.flag_high:
+                tox.append((name, round(val, 3)))
+            if ep.category == "absorption" and ep.flag_low is not None and val < ep.flag_low:
+                absorp.append((name, round(val, 3)))
+
+        out[str(cid)] = WPLiteSummary(
+            compound_id=str(cid),
+            n_endpoints=len(ordered),
+            endpoints={k: round(v, 3) for k, v in ordered.items()},
+            lipinski_violations=lip,
+            n_lipinski_violations=len(lip),
+            passes_ro5=len(lip) <= 1,
+            tox_flags=tox,
+            absorption_flags=absorp,
+            unknown_endpoints=sorted(extras),
         )
     return out
 

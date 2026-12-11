@@ -104,14 +104,16 @@ def cmd_fetch(args) -> int:
     return 0
 
 
-def _run_analysis(aikpro_df, aicad_df, cohorts, aigpro_df=None, aip450_df=None):
+def _run_analysis(aikpro_df, aicad_df, cohorts, aigpro_df=None, aip450_df=None,
+                  wplite_df=None):
     ks = A.summarize_aikpro(aikpro_df) if aikpro_df is not None else {}
     cs = A.summarize_aicad(aicad_df) if aicad_df is not None else {}
     gs = A.summarize_aigpro(aigpro_df) if aigpro_df is not None else {}
     ps = A.summarize_aip450(aip450_df) if aip450_df is not None else {}
+    ws = A.summarize_wplite(wplite_df) if wplite_df is not None else {}
     cohort_tests: dict[str, list] = {}
     cross: dict[str, list] = {}
-    compounds = sorted(set(ks) | set(cs) | set(gs) | set(ps))
+    compounds = sorted(set(ks) | set(cs) | set(gs) | set(ps) | set(ws))
     for cid in compounds:
         cts = []
         if aicad_df is not None:
@@ -125,7 +127,7 @@ def _run_analysis(aikpro_df, aicad_df, cohorts, aigpro_df=None, aip450_df=None):
                         pass
         cohort_tests[cid] = cts
         cross[cid] = A.cross_panel_check(ks.get(cid), cs.get(cid))
-    return ks, cs, cohort_tests, cross, gs, ps
+    return ks, cs, cohort_tests, cross, gs, ps, ws
 
 
 def cmd_analyze(args) -> int:
@@ -133,14 +135,16 @@ def cmd_analyze(args) -> int:
     aicad_df = pd.read_csv(args.aicad) if args.aicad else None
     aigpro_df = pd.read_csv(args.aigpro) if args.aigpro else None
     aip450_df = pd.read_csv(args.aip450) if args.aip450 else None
-    if all(d is None for d in (aikpro_df, aicad_df, aigpro_df, aip450_df)):
-        raise SystemExit("provide at least one of --aikpro/--aicad/--aigpro/--aip450")
-    ks, cs, cohort_tests, cross, gs, ps = _run_analysis(
-        aikpro_df, aicad_df, args.cohorts, aigpro_df, aip450_df)
+    wplite_df = pd.read_csv(args.wplite) if args.wplite else None
+    if all(d is None for d in (aikpro_df, aicad_df, aigpro_df, aip450_df, wplite_df)):
+        raise SystemExit(
+            "provide at least one of --aikpro/--aicad/--aigpro/--aip450/--wplite")
+    ks, cs, cohort_tests, cross, gs, ps, ws = _run_analysis(
+        aikpro_df, aicad_df, args.cohorts, aigpro_df, aip450_df, wplite_df)
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
     digest = build_digest(ks, cs, cohort_tests, cross, synthetic=args.synthetic,
-                          aigpro=gs, aip450=ps)
+                          aigpro=gs, aip450=ps, wplite=ws)
     (out / "digest.md").write_text(digest, encoding="utf-8")
     print(f"wrote digest -> {out / 'digest.md'}")
     print(digest)
@@ -199,7 +203,7 @@ def cmd_demo(args) -> int:
     client = KaiddClient(transport=MockTransport("fixtures"),
                          jobs_path=out / "jobs.jsonl")
     results = {}
-    for model_key in ("aikpro", "aigpro", "aicad", "aip450"):
+    for model_key in ("aikpro", "aigpro", "aicad", "aip450", "wplite"):
         model = get_model(model_key)
         sub = client.submit(prep.molecules, model)
         res = client.fetch(sub.reception_number, model)
@@ -209,11 +213,11 @@ def cmd_demo(args) -> int:
               f"{len(res.data)} rows")
 
     # 4. analyze + 4b. digest
-    ks, cs, cohort_tests, cross, gs, ps = _run_analysis(
+    ks, cs, cohort_tests, cross, gs, ps, ws = _run_analysis(
         results["aikpro"], results["aicad"], args.cohorts,
-        results["aigpro"], results["aip450"])
+        results["aigpro"], results["aip450"], results["wplite"])
     digest = build_digest(ks, cs, cohort_tests, cross, synthetic=True,
-                          aigpro=gs, aip450=ps)
+                          aigpro=gs, aip450=ps, wplite=ws)
     (out / "digest.md").write_text(digest, encoding="utf-8")
     print(f"[4/4b] analyzed; digest -> {out / 'digest.md'}")
 
@@ -242,7 +246,7 @@ def build_parser() -> argparse.ArgumentParser:
     sp = sub.add_parser("submit", help="submit molecules to a model")
     sp.add_argument("--input", required=True)
     sp.add_argument("--model", required=True,
-                    choices=["aicad", "aigpro", "aikpro", "aip450"])
+                    choices=["aicad", "aigpro", "aikpro", "aip450", "wplite"])
     sp.add_argument("--jobs", default="data/jobs.jsonl")
     sp.add_argument("--live", action="store_true")
     sp.add_argument("--i-have-approval", action="store_true", dest="i_have_approval")
@@ -251,7 +255,7 @@ def build_parser() -> argparse.ArgumentParser:
     sp = sub.add_parser("fetch", help="fetch results for a reception number")
     sp.add_argument("--reception", required=True)
     sp.add_argument("--model", required=True,
-                    choices=["aicad", "aigpro", "aikpro", "aip450"])
+                    choices=["aicad", "aigpro", "aikpro", "aip450", "wplite"])
     sp.add_argument("--out", default="data")
     sp.add_argument("--jobs", default="data/jobs.jsonl")
     sp.add_argument("--live", action="store_true")
@@ -263,6 +267,7 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--aicad")
     sp.add_argument("--aigpro")
     sp.add_argument("--aip450")
+    sp.add_argument("--wplite")
     sp.add_argument("--out", default="data")
     sp.add_argument("--cohorts", nargs="*", default=DEFAULT_COHORTS)
     sp.add_argument("--synthetic", action="store_true",

@@ -29,6 +29,7 @@ from dataclasses import dataclass, field
 import numpy as np
 import pandas as pd
 
+from .admet import DEFAULT_ADMET_PANEL, AdmetEndpoint
 from .cell_lines import CellLine, build_panel
 from .families import DEFAULT_KINASE_PANEL
 
@@ -245,6 +246,47 @@ def generate_aigpro(
                     "compound_id": name,
                     "target": target,
                     "pKi_pred": round(val, 3),
+                    "data_source": SYNTHETIC_MARKER,
+                }
+            )
+    return pd.DataFrame(rows)
+
+
+def _gen_admet_value(ep: AdmetEndpoint, rng: np.random.Generator) -> float:
+    """One plausible synthetic value for an ADMET endpoint, within its range."""
+    val = float(np.clip(rng.normal(ep.gen_center, ep.gen_sd), ep.gen_lo, ep.gen_hi))
+    if ep.integer:
+        return float(int(round(val)))
+    return round(val, 3)
+
+
+def generate_wplite(
+    drug_names: list[str] | None = None,
+    panel: tuple[AdmetEndpoint, ...] | None = None,
+    seed: int = 20261211,
+) -> pd.DataFrame:
+    """Generate synthetic WPLite ADMET results (long format).
+
+    Columns: compound_id, property, value, data_source. One row per ADMET
+    endpoint per compound. Each endpoint is drawn from its own plausible
+    distribution (see ``admet.py``) seeded per compound, so values are
+    deterministic and vary across compounds — enough to exercise the Lipinski /
+    liability flags — but they carry NO real pharmacology and are stamped
+    SYNTHETIC. Unlike the MiLearn generators there is no planted ground truth:
+    WPLite endpoints are heterogeneous physicochemical/ADMET properties, not a
+    target panel, so there is nothing meaningful to plant per demo drug.
+    """
+    drug_names = list(drug_names or DEFAULT_DRUGS)
+    panel = panel or DEFAULT_ADMET_PANEL
+    rows: list[dict] = []
+    for name in drug_names:
+        rng = _rng(seed, f"wplite:{name}")
+        for ep in panel:
+            rows.append(
+                {
+                    "compound_id": name,
+                    "property": ep.name,
+                    "value": _gen_admet_value(ep, rng),
                     "data_source": SYNTHETIC_MARKER,
                 }
             )

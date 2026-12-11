@@ -134,6 +134,11 @@ class MockTransport:
             entity, raw_names = "isoform", {"inhibition_prob": "inhibition",
                                             "isoform": "cyp",
                                             "compound_id": "compound"}
+        elif model.key == "wplite":
+            df = synthetic.generate_wplite(drug_names=names)
+            entity, raw_names = "property", {"value": "prediction",
+                                             "property": "endpoint",
+                                             "compound_id": "compound"}
         else:  # aicad
             df = synthetic.generate_aicad(drug_names=names)
             entity, raw_names = "cell_line", {"pGI50_pred": "pGI50",
@@ -198,6 +203,17 @@ class LiveTransport:
         )
 
     def submit(self, model: ModelSpec, molecules: pd.DataFrame) -> str:
+        if model.platform != "milearn":
+            raise NotImplementedError(
+                f"{model.display_name}: live submit is only wired for the MiLearn "
+                f"platform. {model.display_name} runs on platform "
+                f"{model.platform!r}, whose raw submit form (data.ajax field "
+                f"names) was NOT captured — the 2026-12-11 check drove the site's "
+                f"own form JS in a browser, not a headless POST. Use mock mode, or "
+                f"capture the form contract with an approved browser probe first. "
+                f"(Its backend IS live: an aspirin submission completed with real "
+                f"ADMET values.)"
+            )
         if model.param_key1 is None:
             raise ValueError(
                 f"{model.display_name}: paramKey1 code is unknown; cannot submit "

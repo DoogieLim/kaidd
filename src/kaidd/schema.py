@@ -66,6 +66,15 @@ class ModelSpec:
     linear scale. See ``analyze.py``.
     """
 
+    platform: str = "milearn"
+    """Which KAIDD platform serves this model.
+
+    ``"milearn"`` for the four MiLearn tabs (aicad/aigpro/aikpro/aip450), which
+    share one submit form (``data.ajax`` + ``paramKey1``). ``"wplite"`` for the
+    WPLite ADMET tool, a *different* platform page whose raw submit form was not
+    confirmed — ``LiveTransport`` refuses a live submit for it (mock only).
+    """
+
     @property
     def long_columns(self) -> list[str]:
         return ["compound_id", *self.entity_columns, self.value_column]
@@ -191,8 +200,40 @@ AIP450 = ModelSpec(
     value_is_log=False,
 )
 
+# WPLite — ADMET / physicochemical endpoint panel (platform "wpLite", NOT a
+# MiLearn tab). Confirmed genuinely LIVE on 2026-12-11 (aspirin submission
+# completed with real ADMET values). Unlike the MiLearn models this is a
+# heterogeneous PROPERTY panel: each row is (compound_id, property, value) where
+# different properties live on different scales, so value_is_log is meaningless
+# and set False, and the result is summarised per-endpoint (see admet.py /
+# analyze.summarize_wplite), never aggregated. param_key1 is None because WPLite
+# is a dedicated platform page, not a paramKey1-selected MiLearn sub-model; its
+# raw submit form was not captured, so live submit is refused (mock only).
+WPLITE = ModelSpec(
+    key="wplite",
+    display_name="WPLite",
+    param_key1=None,
+    entity_columns=("property",),
+    value_column="value",
+    column_map={
+        "compound": "compound_id",
+        "compound_id": "compound_id",
+        "id": "compound_id",
+        "mol_id": "compound_id",
+        "property": "property",
+        "endpoint": "property",
+        "admet": "property",
+        "value": "value",
+        "prediction": "value",
+        "pred": "value",
+        "score": "value",
+    },
+    value_is_log=False,
+    platform="wplite",
+)
+
 MODELS: dict[str, ModelSpec] = {
-    m.key: m for m in (AICAD, AIGPRO, AIKPRO, AIP450)
+    m.key: m for m in (AICAD, AIGPRO, AIKPRO, AIP450, WPLITE)
 }
 
 

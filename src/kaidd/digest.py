@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import json
 
+from .admet import SHORT_LABEL
 from .analyze import (
     AiCADSummary,
     AiGProSummary,
@@ -22,6 +23,7 @@ from .analyze import (
     AiP450Summary,
     CohortTestResult,
     CrossPanelFlag,
+    WPLiteSummary,
 )
 
 SYNTHETIC_WARNING = (
@@ -74,6 +76,35 @@ def _aip450_line(s: AiP450Summary) -> str:
     )
 
 
+def _wplite_line(s: WPLiteSummary) -> str:
+    # Ro5 tolerates one violation, so a molecule can "pass" with a violation —
+    # surface it anyway rather than hide it.
+    if s.passes_ro5 and not s.lipinski_violations:
+        ro5 = "Ro5 pass"
+    else:
+        verdict = "pass" if s.passes_ro5 else "FAIL"
+        ro5 = (
+            f"Ro5 {verdict} ({s.n_lipinski_violations} viol: "
+            f"{'; '.join(s.lipinski_violations)})"
+        )
+    tox = ", ".join(f"{SHORT_LABEL.get(n, n)}:{p}" for n, p in s.tox_flags) or "none"
+    absorp = (
+        ", ".join(f"{SHORT_LABEL.get(n, n)}:{v}" for n, v in s.absorption_flags)
+        or "none"
+    )
+    # A few headline physchem/ADMET values for context (generic heuristics only).
+    headline_keys = ("molecular_weight", "logp", "tpsa", "bbb_prob")
+    head = ", ".join(
+        f"{SHORT_LABEL.get(k, k)} {s.endpoints[k]:g}"
+        for k in headline_keys
+        if k in s.endpoints
+    )
+    return (
+        f"- **WPLite** (ADMET) · {ro5} · tox liabilities: {tox} · "
+        f"absorption risk: {absorp} · {head}"
+    )
+
+
 def _aicad_line(s: AiCADSummary) -> str:
     top_lines = ", ".join(
         f"{n}({t}):{v}" for n, t, v in s.top_cell_lines[:3]
@@ -95,6 +126,7 @@ def build_digest(
     synthetic: bool = True,
     aigpro: dict[str, AiGProSummary] | None = None,
     aip450: dict[str, AiP450Summary] | None = None,
+    wplite: dict[str, WPLiteSummary] | None = None,
 ) -> str:
     """Assemble the markdown digest block for the LLM prompt."""
     aikpro = aikpro or {}
@@ -103,8 +135,11 @@ def build_digest(
     cross_flags = cross_flags or {}
     aigpro = aigpro or {}
     aip450 = aip450 or {}
+    wplite = wplite or {}
 
-    compounds = sorted(set(aikpro) | set(aicad) | set(aigpro) | set(aip450))
+    compounds = sorted(
+        set(aikpro) | set(aicad) | set(aigpro) | set(aip450) | set(wplite)
+    )
     lines: list[str] = []
     if synthetic:
         lines.append(SYNTHETIC_WARNING)
@@ -128,6 +163,8 @@ def build_digest(
             lines.append(_aicad_line(aicad[cid]))
         if cid in aip450:
             lines.append(_aip450_line(aip450[cid]))
+        if cid in wplite:
+            lines.append(_wplite_line(wplite[cid]))
 
         for ct in cohort_tests.get(cid, []):
             star = " **(significant)**" if ct.significant else ""

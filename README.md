@@ -13,10 +13,21 @@ The MiLearn platform hosts four models (tabs confirmed live on 2026-12-11):
 | **aikpro** | `C` | kinase–ligand inhibition / binding (pKd) across ~200 kinases |
 | **aip450** | `D` | CYP450 inhibition probability (ADME / drug–drug interactions) |
 
-All four are wired in `schema.py` and submittable. The headline analyses
-(selectivity, cohort tests, cross-panel check) target AiCAD + AiKPro; AiGPro
-reuses the target-panel selectivity machinery, and AiP450 is summarised by which
-CYP isoforms clear an inhibition-probability threshold.
+A fifth model from a **separate** KAIDD platform is also wired in:
+
+| model | platform | what it predicts |
+|-------|----------|------------------|
+| **wplite** | `wpLite` (not MiLearn) | a panel of ADMET / physicochemical endpoints for one molecule (MW, logP, TPSA, solubility, permeability, BBB, hERG, Ames, DILI, …) |
+
+All five are wired in `schema.py`. The MiLearn four share one submit form
+(`data.ajax` + `paramKey1`); WPLite is a different platform and a different
+*shape* of result — a heterogeneous **property panel** (`compound_id, property,
+value`), so it has no `paramKey1`, `value_is_log=False`, and is summarised
+per-endpoint (Lipinski Ro5, toxicity/absorption flags), never aggregated. The
+headline analyses (selectivity, cohort tests, cross-panel check) target AiCAD +
+AiKPro; AiGPro reuses the target-panel selectivity machinery, AiP450 is
+summarised by which CYP isoforms clear an inhibition-probability threshold, and
+WPLite by which generic ADMET heuristics each endpoint trips (see `admet.py`).
 
 This is a **learning project**. Its goal is not "I used an AI drug-discovery
 platform" but "I designed a pipeline and tested its limits." So the code is
@@ -30,8 +41,8 @@ The LLM receives only a compact digest (markdown), never the raw rows.
 
 Raw results are ~200 rows/compound (AiKPro) and ~960 rows/compound (AiCAD) —
 thousands of rows. If the LLM did the arithmetic, **a wrong sum would go
-unnoticed.** Observed compression on the 6-drug, 4-model demo: 7,338 rows /
-~240 KB → a ~6.4 KB, 58-line markdown digest (≈2.6% of the raw size).
+unnoticed.** Observed compression on the 6-drug, 5-model demo: 7,422 rows /
+~241 KB → a ~7.2 KB, 64-line markdown digest (≈3.0% of the raw size).
 
 ## Live backend status
 
@@ -65,6 +76,28 @@ fault, not something to hammer).
 > **UI up ≠ backend working.** The form rendering did not mean the backend
 > processes a job — and the live test above confirms it does not. The pipeline
 > stays mock-first until the server recovers.
+
+**2026-12-11 (WPLite — a genuinely live backend):** a read-only survey of KAIDD's
+other platforms found that `WPLite/admet` — a different platform from MiLearn —
+is **fully working**. A single human-approved browser submission (aspirin,
+`CC(=O)Oc1ccccc1C(=O)O`) was accepted, processed, and **completed with real
+ADMET values** (e.g. MW 180.159, BBB 0.811, oral bioavailability 0.873). So
+`wplite` is wired into the pipeline as the ADMET model. Two caveats keep it
+mock-first for now, both recorded honestly in the code:
+
+- the exact submit form fields were **not** captured (the browser drove the
+  site's own form JS, not a headless POST), so `LiveTransport.submit` **refuses**
+  a live WPLite submission with a clear `NotImplementedError` rather than
+  guessing the contract; and
+- the endpoint catalog in `admet.py` and its flag thresholds are a
+  representative **synthetic** panel of standard medicinal-chemistry endpoints
+  with generic (Lipinski etc.) heuristics — explicitly **not** KAIDD's confirmed
+  endpoint list or thresholds.
+
+(Backend liveness across all KAIDD platforms as of 2026-12-11: `WPLite/admet`
+and `MotifDr/mgk-site` completed with real output; `AD3/docking`'s backend ran
+a real workflow but failed on an invalid test input; `MiLearn` (all four) and
+`ReBADD/DGen` returned HTTP 500 at submission.)
 
 **This pipeline is mock-first.** Everything runs on offline fixtures by default.
 The live transport exists but is **guarded**: it refuses to run without explicit
@@ -233,14 +266,21 @@ python fixtures/make_synthetic.py
 - **Synthetic, not real.** All demo numbers are generated. They demonstrate the
   pipeline; they say nothing about any real molecule.
 - **All four `paramKey1` codes are now confirmed** from the live form
-  (A/B/C/D — see `schema.py`), so every model is submittable. But the
+  (A/B/C/D — see `schema.py`), so every MiLearn model is submittable. But the
   **result column names** for aigpro/aip450 are still provisional (no real
   result file has been downloaded), so their `column_map` and value columns may
   need adjusting once a real job completes.
-- **The backend is down (verified).** The platform UI is up (2026-12-11), but a
-  human-approved live submission that day returned HTTP 500 — the inference
-  endpoint still throws a server-side exception, so the pipeline cannot be
-  validated end-to-end against the real service until it recovers.
+- **WPLite is live, but wired mock-first on purpose.** Its backend is confirmed
+  working (a real ADMET job completed on 2026-12-11), but its submit form fields
+  were not captured, so a live submission is refused rather than guessed; and
+  its endpoint catalog (`admet.py`) is a synthetic, generically-flagged panel,
+  not KAIDD's confirmed endpoints/thresholds. Both need an approved browser
+  probe (submit form) / a real result file (endpoints) to confirm.
+- **The MiLearn backend is down (verified).** The platform UI is up
+  (2026-12-11), but a human-approved live submission that day returned HTTP 500 —
+  the inference endpoint still throws a server-side exception, so the MiLearn
+  models cannot be validated end-to-end against the real service until it
+  recovers. (WPLite, on a different platform, is the live one — see above.)
 - **Predictions, not measurements.** pKd is predicted binding; pGI50 is
   predicted cell-line sensitivity — not human efficacy.
 - **Applicability domain.** Conclusions are bounded by which kinases/cell lines
@@ -258,6 +298,7 @@ src/kaidd/
   schema.py          long-format schemas + raw-column mapping
   families.py        kinase -> Manning group table
   cell_lines.py      ~960 cell-line panel + mutation-marker cohorts
+  admet.py           WPLite ADMET endpoint catalog + generic flag thresholds
   synthetic.py       planted-signal synthetic generator
   analyze.py     4.  aggregation, selectivity, cohort tests, cross-panel
   digest.py      4b. compress to markdown for the LLM
